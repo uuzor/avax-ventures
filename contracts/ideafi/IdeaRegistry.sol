@@ -2,20 +2,12 @@
 pragma solidity ^0.8.28;
 
 import "@openzeppelin/contracts/access/Ownable.sol";
+import "./IIdeaFi.sol";
 
 /**
  * @title IdeaRegistry
  * @notice Central registry that stores every idea and coordinates deployment
  *         of per-idea contracts via IdeaFactory.
- *
- * Lifecycle
- * ---------
- * 1. Owner deploys IdeaRegistry, then deploys IdeaFactory and calls setFactory().
- * 2. Any user calls createIdea() — registry increments ideaCount, stores a
- *    minimal Idea record, then calls IdeaFactory.deployIdeaContracts().
- * 3. IdeaFactory deploys all per-idea contracts and calls back
- *    linkContracts() to persist the addresses.
- * 4. The idea's IdeaDAO contract calls updateStatus() as the idea progresses.
  */
 contract IdeaRegistry is Ownable {
 
@@ -73,8 +65,7 @@ contract IdeaRegistry is Ownable {
     // ── Admin ────────────────────────────────────────────────────────────────
 
     /**
-     * @notice Set the IdeaFactory address. Can only be called once by owner
-     *         (or updated if needed — left unrestricted beyond onlyOwner).
+     * @notice Set the IdeaFactory address.
      */
     function setFactory(address _factory) external onlyOwner {
         require(_factory != address(0), "IdeaRegistry: zero address");
@@ -86,15 +77,6 @@ contract IdeaRegistry is Ownable {
 
     /**
      * @notice Submit a new idea and trigger deployment of all per-idea contracts.
-     * @param metadataHash  IPFS CID or other content hash describing the idea.
-     * @param ideaType      ORIGINAL (proposer's own idea) or REQUESTED (bounty-style).
-     *
-     * Calls IdeaFactory.deployIdeaContracts() which in turn calls linkContracts()
-     * to fill in the deployed contract addresses.
-     *
-     * NOTE: createIdea does NOT pass musd — the factory already knows protocolMarket.
-     *       If the FundingPool needs a payment token, pass it here. We forward
-     *       address(0) as a placeholder; swap for a real musd param if needed.
      */
     function createIdea(bytes32 metadataHash, IdeaType ideaType) external {
         require(factory != address(0), "IdeaRegistry: factory not set");
@@ -119,8 +101,6 @@ contract IdeaRegistry is Ownable {
 
         emit IdeaCreated(ideaId, msg.sender, ideaType);
 
-        // Trigger factory deployment — factory calls linkContracts() as the
-        // last step, so addresses will be populated by the time this returns.
         IIdeaFactory(factory).deployIdeaContracts(ideaId, msg.sender, address(0));
     }
 
@@ -168,7 +148,7 @@ contract IdeaRegistry is Ownable {
             "IdeaRegistry: caller is not the idea's IdeaDAO"
         );
         idea.status = status;
-        emit StatusUpdated(ideaId, status);
+        emit StatusUpdated(ideaId, uint8(status) == 3 ? IdeaStatus.CANCELLED : status);
     }
 
     // ── View ─────────────────────────────────────────────────────────────────
@@ -196,10 +176,4 @@ contract IdeaRegistry is Ownable {
     function getRevenueReport(uint256 ideaId) external view ideaExists(ideaId) returns (address) {
         return ideas[ideaId].revenueReport;
     }
-}
-
-// ── Minimal interface used internally ────────────────────────────────────────
-
-interface IIdeaFactory {
-    function deployIdeaContracts(uint256 ideaId, address creator, address musd) external;
 }

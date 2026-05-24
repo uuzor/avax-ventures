@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-// ---------------------------------------------------------------------------
-// Minimal interfaces
-// ---------------------------------------------------------------------------
-
-interface IIdeaRegistry {
-    function getIdeaDAO(uint256 ideaId) external view returns (address);
-}
+import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
+import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import "./IIdeaFi.sol";
 
 // ---------------------------------------------------------------------------
 // BuilderAgreement
 // ---------------------------------------------------------------------------
 
-contract BuilderAgreement {
+contract BuilderAgreement is Initializable {
 
     // -----------------------------------------------------------------------
     // Enums & Structs
@@ -44,13 +40,17 @@ contract BuilderAgreement {
     // State
     // -----------------------------------------------------------------------
 
-    uint256 public immutable ideaId;
-    address public immutable registry;
-    address public immutable fundingPool;
-    address public immutable protocolTreasury;
+    uint256 public ideaId;
+    address public registry;
+    address public fundingPool;
+    address public protocolTreasury;
+    address public musd;
 
     Agreement    public agreement;
     RevenueTerms public revenueTerms;
+
+    /// @notice Builder stake held in escrow (MUSD)
+    uint256 public builderStakeAmount;
 
     // -----------------------------------------------------------------------
     // Events
@@ -79,15 +79,23 @@ contract BuilderAgreement {
     }
 
     // -----------------------------------------------------------------------
-    // Constructor
+    // Constructor (disables implementation initializers)
     // -----------------------------------------------------------------------
 
-    constructor(
+    constructor() {
+        _disableInitializers();
+    }
+
+    // -----------------------------------------------------------------------
+    // Initializer
+    // -----------------------------------------------------------------------
+
+    function initialize(
         uint256 _ideaId,
         address _registry,
         address _fundingPool,
         address _protocolTreasury
-    ) {
+    ) external initializer {
         require(_registry         != address(0), "BuilderAgreement: zero registry");
         require(_fundingPool      != address(0), "BuilderAgreement: zero fundingPool");
         require(_protocolTreasury != address(0), "BuilderAgreement: zero treasury");
@@ -97,7 +105,6 @@ contract BuilderAgreement {
         fundingPool       = _fundingPool;
         protocolTreasury  = _protocolTreasury;
 
-        // Initialize status to NONE
         agreement.status  = AgreementStatus.NONE;
     }
 
@@ -175,8 +182,7 @@ contract BuilderAgreement {
         emit RevenueTermsSet(terms.agreementHash);
     }
 
-    /// @notice Slash the builder (e.g. due to misconduct or failed delivery).
-    ///         Actual token burn / redistribution is handled by the IdeaDAO.
+    /// @notice Slash the builder.
     function slash() external onlyDAO {
         require(
             agreement.status == AgreementStatus.ACTIVE,

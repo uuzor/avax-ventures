@@ -2,43 +2,25 @@
 pragma solidity ^0.8.28;
 
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import "@openzeppelin/contracts/access/Ownable.sol";
+import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
+import "./SimpleOwnable.sol";
 
 /**
  * @title IdeaToken
  * @notice ERC20 token representing ownership/participation in a single IdeaFi idea.
- *
- * Transfer restrictions
- * ---------------------
- * Only whitelisted addresses may appear as `from` or `to` in a transfer.
- * Minting (from == address(0)) and burning (to == address(0)) are always
- * allowed; the whitelist only restricts secondary-market transfers so that
- * the token stays inside the protocol until governance lifts the restriction.
- *
- * Snapshot mechanism
- * ------------------
- * OZ v5 removed ERC20Snapshot.  We implement a lightweight replacement:
- *   - snapshotId counter (starts at 0, increments with each snapshot() call)
- *   - snapshots[snapshotId][account] stores the balance at snapshot time
- *   - _update() lazily records balances before they change
- *   - balanceOfAt(account, snapshotId) reads a historical balance
- *
- * Deployment order
- * ----------------
- * Because FundingPool also needs the IdeaToken address at construction, there
- * is a circular dependency.  Resolution:
- *   1. Deploy IdeaToken (fundingPool is address(0) initially).
- *   2. Deploy FundingPool (passing IdeaToken address).
- *   3. Call IdeaToken.initFundingPool(fundingPool) — owner-only, one-time.
- *   4. Transfer IdeaToken ownership to IdeaDAO.
+ *         Modified to support ERC-1167 minimal proxy cloning.
  */
-contract IdeaToken is ERC20, Ownable {
+contract IdeaToken is ERC20, Initializable, SimpleOwnable {
 
     // ── State ────────────────────────────────────────────────────────────────
 
     address public fundingPool;
-    address public immutable protocolMarket;
+    address public protocolMarket;
     bool    private _fundingPoolSet;
+
+    /// @notice Custom name and symbol stored in clone storage to bypass master copy constructor limitations.
+    string private _customName;
+    string private _customSymbol;
 
     /// @notice Addresses that are allowed to send or receive this token.
     mapping(address => bool) public transferWhitelist;
@@ -70,42 +52,51 @@ contract IdeaToken is ERC20, Ownable {
     // ── Constructor ──────────────────────────────────────────────────────────
 
     /**
-     * @param name_           Token name (e.g. "Idea #1 Token")
-     * @param symbol_         Token symbol (e.g. "IDEA1")
-     * @param _protocolMarket Address of the protocol market contract — whitelisted for trading
-     *
-     * NOTE: Ownable is initialised with msg.sender (the deployer / IdeaFactory).
-     *       Call initFundingPool() then transferOwnership(ideaDAO) after wiring.
+     * @dev Constructor disables initializers on implementation deployment to protect the master copy.
      */
-    constructor(
-        string memory name_,
-        string memory symbol_,
-        address _protocolMarket
-    )
-        ERC20(name_, symbol_)
-        Ownable(msg.sender)
-    {
-        require(_protocolMarket != address(0), "IdeaToken: zero protocolMarket");
-
-        protocolMarket = _protocolMarket;
-
-        // Whitelist zero address (mints/burns) and the market.
-        _addToWhitelist(address(0));
-        _addToWhitelist(_protocolMarket);
+    constructor() ERC20("", "") {
+        _disableInitializers();
     }
 
-    // ── One-time funding pool initialisation ─────────────────────────────────
+    // ── Initializer ──────────────────────────────────────────────────────────
 
     /**
-     * @notice Bind the FundingPool address. Owner-only, irreversible.
-     *         Must be called before the first deposit.
+     * @notice Initialize the clone instance. Can only be called once.
      */
-    function initFundingPool(address _fundingPool) external onlyOwner {
-        require(!_fundingPoolSet,           "IdeaToken: fundingPool already set");
+    function initialize(
+        string calldata name_,
+        string calldata symbol_,
+        address _protocolMarket,
+        address _fundingPool,
+        address _dao
+    ) external initializer {
+        require(_protocolMarket != address(0), "IdeaToken: zero protocolMarket");
         require(_fundingPool != address(0), "IdeaToken: zero fundingPool");
-        fundingPool     = _fundingPool;
+        require(_dao != address(0), "IdeaToken: zero dao");
+
+        _customName = name_;
+        _customSymbol = symbol_;
+        protocolMarket = _protocolMarket;
+        fundingPool = _fundingPool;
         _fundingPoolSet = true;
+
+        // Initialize SimpleOwnable setting ownership to IdeaDAO
+        _initializeOwner(_dao);
+
+        // Whitelist zero address (mints/burns), market, and funding pool
+        _addToWhitelist(address(0));
+        _addToWhitelist(_protocolMarket);
         _addToWhitelist(_fundingPool);
+    }
+
+    // ── Name & Symbol Overrides ──────────────────────────────────────────────
+
+    function name() public view override returns (string memory) {
+        return _customName;
+    }
+
+    function symbol() public view override returns (string memory) {
+        return _customSymbol;
     }
 
     // ── Whitelist management ─────────────────────────────────────────────────
@@ -124,11 +115,16 @@ contract IdeaToken is ERC20, Ownable {
         emit WhitelistAdded(account);
     }
 
-    // ── Minting ──────────────────────────────────────────────────────────────
+    // ── Minting & Burning ────────────────────────────────────────────────────
 
     /// @notice Mint tokens to a contributor — callable only by the FundingPool.
     function mint(address to, uint256 amount) external onlyFundingPool {
         _mint(to, amount);
+    }
+
+    /// @notice Burn tokens from a contributor — callable only by the FundingPool (on withdrawal).
+    function burn(address from, uint256 amount) external onlyFundingPool {
+        _burn(from, amount);
     }
 
     /// @notice Mint builder allocation — called by IdeaDAO via governance.
@@ -150,9 +146,6 @@ contract IdeaToken is ERC20, Ownable {
 
     /**
      * @notice Return the balance of `account` at the time snapshot `snapshotId` was taken.
-     * @dev    If the account was not touched before or during that snapshot, its current
-     *         balance equals its historical balance — we return balanceOf() in that case.
-     *         If snapshotId > currentSnapshotId the balance is undefined; we revert.
      */
     function balanceOfAt(address account, uint256 snapshotId) external view returns (uint256) {
         require(snapshotId > 0 && snapshotId <= currentSnapshotId, "IdeaToken: invalid snapshotId");
@@ -160,7 +153,6 @@ contract IdeaToken is ERC20, Ownable {
         if (_snapshotted[snapshotId][account]) {
             return snapshots[snapshotId][account];
         }
-        // Account was not modified in that snapshot window — return current balance.
         return balanceOf(account);
     }
 
@@ -168,8 +160,6 @@ contract IdeaToken is ERC20, Ownable {
 
     /**
      * @dev Hook called by ERC20 before any token movement.
-     *      1. Lazily captures pre-change balances for the active snapshot.
-     *      2. Enforces the transfer whitelist for non-mint, non-burn transfers.
      */
     function _update(address from, address to, uint256 amount) internal override {
         // ── Snapshot capture ─────────────────────────────────────────────────
@@ -179,7 +169,6 @@ contract IdeaToken is ERC20, Ownable {
         }
 
         // ── Whitelist enforcement ─────────────────────────────────────────────
-        // Mints (from == address(0)) and burns (to == address(0)) bypass the check.
         if (from != address(0) && to != address(0)) {
             require(
                 transferWhitelist[from] || transferWhitelist[to],
@@ -192,7 +181,6 @@ contract IdeaToken is ERC20, Ownable {
 
     /**
      * @dev Record the current balance of `account` into the active snapshot
-     *      if it has not been captured yet in this snapshot window.
      */
     function _captureSnapshot(address account) internal {
         if (account == address(0)) return;

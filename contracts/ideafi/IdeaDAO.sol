@@ -1,46 +1,15 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity ^0.8.28;
 
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-
-// ---------------------------------------------------------------------------
-// Minimal interfaces
-// ---------------------------------------------------------------------------
-
-interface IIdeaRegistryDAO {
-    function getIdeaDAO(uint256 ideaId) external view returns (address);
-    function getBuilderAgreement(uint256 ideaId) external view returns (address);
-    function getMilestone(uint256 ideaId) external view returns (address);
-    function getFundingPool(uint256 ideaId) external view returns (address);
-    function getRevenueReport(uint256 ideaId) external view returns (address);
-    function updateStatus(uint256 ideaId, uint8 status) external;
-}
-
-interface IFundingPoolDAO {
-    function lockPool() external;
-    function emergencyRefund() external;
-}
-
-interface IBuilderAgreementDAO {
-    function propose(
-        address builder,
-        uint256 musdPayout,
-        uint256 tokenSharePct,
-        bytes32 agreementHash,
-        uint256 stakeBps
-    ) external;
-    function accept() external;
-}
-
-interface IMilestoneDAO {
-    function approveMilestone(uint256 milestoneId) external;
-}
+import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
+import "./IIdeaFi.sol";
 
 // ---------------------------------------------------------------------------
 // IdeaDAO
 // ---------------------------------------------------------------------------
 
-contract IdeaDAO {
+contract IdeaDAO is Initializable {
     // -----------------------------------------------------------------------
     // Constants
     // -----------------------------------------------------------------------
@@ -83,9 +52,9 @@ contract IdeaDAO {
     // State
     // -----------------------------------------------------------------------
 
-    uint256 public immutable ideaId;
-    address public immutable registry;
-    address public immutable ideaToken;
+    uint256 public ideaId;
+    address public registry;
+    address public ideaToken;
 
     // Cached idea-specific addresses (populated lazily via getIdeaAddresses)
     address public fundingPool;
@@ -124,10 +93,18 @@ contract IdeaDAO {
     }
 
     // -----------------------------------------------------------------------
-    // Constructor
+    // Constructor (disables implementation initializers)
     // -----------------------------------------------------------------------
 
-    constructor(uint256 _ideaId, address _registry, address _ideaToken) {
+    constructor() {
+        _disableInitializers();
+    }
+
+    // -----------------------------------------------------------------------
+    // Initializer
+    // -----------------------------------------------------------------------
+
+    function initialize(uint256 _ideaId, address _registry, address _ideaToken) external initializer {
         require(_registry != address(0), "IdeaDAO: zero registry");
         require(_ideaToken != address(0), "IdeaDAO: zero ideaToken");
         ideaId = _ideaId;
@@ -142,7 +119,7 @@ contract IdeaDAO {
     /// @dev Fetch and cache idea-specific addresses from the registry.
     function getIdeaAddresses() internal {
         if (addressesCached) return;
-        IIdeaRegistryDAO reg = IIdeaRegistryDAO(registry);
+        IIdeaRegistry reg = IIdeaRegistry(registry);
         fundingPool = reg.getFundingPool(ideaId);
         builderAgreement = reg.getBuilderAgreement(ideaId);
         milestone = reg.getMilestone(ideaId);
@@ -283,7 +260,7 @@ contract IdeaDAO {
     /// @notice Lock the funding pool.
     function lockPool() external onlySelf {
         getIdeaAddresses();
-        IFundingPoolDAO(fundingPool).lockPool();
+        IFundingPool(fundingPool).lockPool();
     }
 
     /// @notice Select a builder by proposing and immediately accepting the builder agreement.
@@ -295,27 +272,27 @@ contract IdeaDAO {
         uint256 stakeBps
     ) external onlySelf {
         getIdeaAddresses();
-        IBuilderAgreementDAO(builderAgreement).propose(
+        IBuilderAgreement(builderAgreement).propose(
             builder,
             musdPayout,
             tokenSharePct,
             agreementHash,
             stakeBps
         );
-        IBuilderAgreementDAO(builderAgreement).accept();
+        IBuilderAgreement(builderAgreement).accept();
     }
 
     /// @notice Approve a milestone by milestone index.
     function approveMilestone(uint256 milestoneId) external onlySelf {
         getIdeaAddresses();
-        IMilestoneDAO(milestone).approveMilestone(milestoneId);
+        IMilestone(milestone).approveMilestone(milestoneId);
     }
 
     /// @notice Nullify the idea — emergency refund backers and mark idea as cancelled.
     function nullifyIdea() external onlySelf {
         getIdeaAddresses();
-        IFundingPoolDAO(fundingPool).emergencyRefund();
-        IIdeaRegistryDAO(registry).updateStatus(ideaId, STATUS_CANCELLED);
+        IFundingPool(fundingPool).emergencyRefund();
+        IIdeaRegistry(registry).updateStatus(ideaId, STATUS_CANCELLED);
     }
 
     // -----------------------------------------------------------------------

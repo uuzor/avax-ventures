@@ -1,29 +1,14 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
-// ---------------------------------------------------------------------------
-// Minimal interfaces
-// ---------------------------------------------------------------------------
-
-interface IIdeaRegistry {
-    function getIdeaDAO(uint256 ideaId) external view returns (address);
-    function getBuilderAgreement(uint256 ideaId) external view returns (address);
-}
-
-interface IBuilderAgreement {
-    function getBuilder() external view returns (address);
-    function getMusdPayout() external view returns (uint256);
-}
-
-interface IFundingPool {
-    function releaseBuilderFunds(address builder, uint256 amount) external;
-}
+import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
+import "./IIdeaFi.sol";
 
 // ---------------------------------------------------------------------------
 // Milestone
 // ---------------------------------------------------------------------------
 
-contract Milestone {
+contract Milestone is Initializable {
     // -----------------------------------------------------------------------
     // Types
     // -----------------------------------------------------------------------
@@ -48,9 +33,9 @@ contract Milestone {
     // State
     // -----------------------------------------------------------------------
 
-    uint256 public immutable ideaId;
-    address public immutable registry;
-    address public immutable fundingPool;
+    uint256 public ideaId;
+    address public registry;
+    address public fundingPool;
 
     uint256 public milestoneCount;
     mapping(uint256 => MilestoneData) public milestones;
@@ -84,10 +69,18 @@ contract Milestone {
     }
 
     // -----------------------------------------------------------------------
-    // Constructor
+    // Constructor (disables implementation initializers)
     // -----------------------------------------------------------------------
 
-    constructor(uint256 _ideaId, address _registry, address _fundingPool) {
+    constructor() {
+        _disableInitializers();
+    }
+
+    // -----------------------------------------------------------------------
+    // Initializer
+    // -----------------------------------------------------------------------
+
+    function initialize(uint256 _ideaId, address _registry, address _fundingPool) external initializer {
         require(_registry != address(0), "Milestone: zero registry");
         require(_fundingPool != address(0), "Milestone: zero fundingPool");
         ideaId = _ideaId;
@@ -100,7 +93,6 @@ contract Milestone {
     // -----------------------------------------------------------------------
 
     /// @notice Create a new milestone in CRITERIA_PENDING state.
-    /// @param fundsPct Percentage of builderAllocation to release on approval (0-10000).
     function createMilestone(uint256 fundsPct) external onlyDAO {
         require(fundsPct <= 10000, "Milestone: fundsPct > 10000");
         uint256 id = milestoneCount++;
@@ -124,7 +116,7 @@ contract Milestone {
         emit CriteriaSet(milestoneId, criteriaHash);
     }
 
-    /// @notice Approve a milestone — releases funds proportional to fundsPct of builderAllocation.
+    /// @notice Approve a milestone.
     function approveMilestone(uint256 milestoneId) external onlyDAO {
         MilestoneData storage m = milestones[milestoneId];
         require(m.status == MilestoneStatus.SUBMITTED, "Milestone: not SUBMITTED");

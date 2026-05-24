@@ -3,25 +3,14 @@ pragma solidity ^0.8.28;
 
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-
-// ---------------------------------------------------------------------------
-// Minimal interfaces
-// ---------------------------------------------------------------------------
-
-interface IIdeaRegistry {
-    function getIdeaDAO(uint256 ideaId) external view returns (address);
-    function getMilestone(uint256 ideaId) external view returns (address);
-}
-
-interface IIdeaToken {
-    function mint(address to, uint256 amount) external;
-}
+import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
+import "./IIdeaFi.sol";
 
 // ---------------------------------------------------------------------------
 // FundingPool
 // ---------------------------------------------------------------------------
 
-contract FundingPool {
+contract FundingPool is Initializable {
     using SafeERC20 for IERC20;
 
     // -----------------------------------------------------------------------
@@ -31,18 +20,18 @@ contract FundingPool {
     uint256 public constant PROTOCOL_FEE_BPS = 200; // 2 %
 
     // -----------------------------------------------------------------------
-    // Immutable config
+    // Config
     // -----------------------------------------------------------------------
 
-    uint256 public immutable ideaId;
-    IERC20  public immutable musd;
-    IIdeaToken public immutable ideaToken;
-    address public immutable protocolTreasury;
-    address public immutable registry;
-    uint256 public immutable softCap;
-    uint256 public immutable hardCap;
-    uint256 public immutable fundingDeadline;
-    uint256 public immutable builderAllocationPct; // e.g. 20 = 20 %
+    uint256 public ideaId;
+    IERC20  public musd;
+    IIdeaToken public ideaToken;
+    address public protocolTreasury;
+    address public registry;
+    uint256 public softCap;
+    uint256 public hardCap;
+    uint256 public fundingDeadline;
+    uint256 public builderAllocationPct;
 
     // -----------------------------------------------------------------------
     // State
@@ -85,10 +74,18 @@ contract FundingPool {
     }
 
     // -----------------------------------------------------------------------
-    // Constructor
+    // Constructor (disables implementation initializers)
     // -----------------------------------------------------------------------
 
-    constructor(
+    constructor() {
+        _disableInitializers();
+    }
+
+    // -----------------------------------------------------------------------
+    // Initializer
+    // -----------------------------------------------------------------------
+
+    function initialize(
         uint256 _ideaId,
         address _musd,
         address _ideaToken,
@@ -98,7 +95,7 @@ contract FundingPool {
         uint256 _hardCap,
         uint256 _fundingDeadline,
         uint256 _builderAllocationPct
-    ) {
+    ) external initializer {
         require(_musd != address(0),              "FundingPool: zero musd");
         require(_ideaToken != address(0),         "FundingPool: zero ideaToken");
         require(_protocolTreasury != address(0),  "FundingPool: zero treasury");
@@ -122,7 +119,6 @@ contract FundingPool {
     // -----------------------------------------------------------------------
 
     /// @notice Deposit MUSD into the funding pool.
-    /// @param amount Gross amount of MUSD to deposit (fee is taken from this).
     function deposit(uint256 amount) external {
         require(!isLocked,                              "FundingPool: pool is locked");
         require(block.timestamp <= fundingDeadline,     "FundingPool: funding deadline passed");
@@ -150,16 +146,25 @@ contract FundingPool {
     }
 
     /// @notice Withdraw previously deposited MUSD (only while pool is unlocked).
-    ///         IdeaTokens already minted are NOT burned; holders may trade them P2P.
-    /// @param amount Net amount of MUSD to withdraw (must be <= deposits[msg.sender]).
     function withdraw(uint256 amount) external {
         require(!isLocked,                         "FundingPool: pool is locked");
         require(amount > 0,                        "FundingPool: zero amount");
         require(deposits[msg.sender] >= amount,    "FundingPool: insufficient balance");
+        
+        // Strictly check and burn IdeaTokens to prevent double-spending & arbitrage
+        require(
+            ideaToken.balanceOf(msg.sender) >= amount,
+            "FundingPool: insufficient IdeaToken balance for withdrawal"
+        );
 
+        // Burn the tokens first
+        ideaToken.burn(msg.sender, amount);
+
+        // Update deposits and total
         deposits[msg.sender] -= amount;
         totalDeposited       -= amount;
 
+        // Refund investor
         musd.safeTransfer(msg.sender, amount);
 
         emit Withdrawn(msg.sender, amount);
@@ -169,17 +174,14 @@ contract FundingPool {
     // DAO actions
     // -----------------------------------------------------------------------
 
-    /// @notice Lock the pool once the soft cap is met; no further deposits or
-    ///         withdrawals are permitted after this point.
+    /// @notice Lock the pool once the soft cap is met.
     function lockPool() external onlyDAO {
         require(totalDeposited >= softCap, "FundingPool: soft cap not met");
         isLocked = true;
         emit PoolLocked();
     }
 
-    /// @notice Release funds to a builder (e.g. per milestone).
-    /// @param builder Recipient address.
-    /// @param amount  Gross amount of MUSD to release (2 % fee deducted).
+    /// @notice Release funds to a builder.
     function releaseBuilderFunds(address builder, uint256 amount) external onlyDAOOrMilestone {
         require(isLocked,            "FundingPool: pool not locked");
         require(builder != address(0), "FundingPool: zero builder");
@@ -194,8 +196,7 @@ contract FundingPool {
         emit BuilderFundsReleased(builder, amount, fee, net);
     }
 
-    /// @notice Enable emergency refund mode; each depositor must then call
-    ///         claimRefund() individually (mapping cannot be iterated).
+    /// @notice Enable emergency refund mode.
     function emergencyRefund() external onlyDAO {
         require(isLocked, "FundingPool: pool not locked");
         refundMode = true;

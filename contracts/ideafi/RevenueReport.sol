@@ -1,28 +1,14 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-// ---------------------------------------------------------------------------
-// Minimal interfaces
-// ---------------------------------------------------------------------------
-
-interface IIdeaRegistry {
-    function getIdeaDAO(uint256 ideaId) external view returns (address);
-    function getBuilderAgreement(uint256 ideaId) external view returns (address);
-}
-
-interface IBuilderAgreement {
-    function getBuilder() external view returns (address);
-}
-
-interface IFundingPool {
-    function deposits(address lp) external view returns (uint256);
-}
+import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
+import "./IIdeaFi.sol";
 
 // ---------------------------------------------------------------------------
 // RevenueReport
 // ---------------------------------------------------------------------------
 
-contract RevenueReport {
+contract RevenueReport is Initializable {
 
     // -----------------------------------------------------------------------
     // Structs
@@ -46,9 +32,9 @@ contract RevenueReport {
     // State
     // -----------------------------------------------------------------------
 
-    uint256 public immutable ideaId;
-    address public immutable registry;
-    address public immutable fundingPool;
+    uint256 public ideaId;
+    address public registry;
+    address public fundingPool;
 
     mapping(uint256 => Report) public reports;
     uint256 public reportCount;
@@ -58,8 +44,6 @@ contract RevenueReport {
     mapping(uint256 => mapping(address => bool)) public hasDisputed;
 
     // LP tracking for majority calculation
-    // We track LPs by address; when a new LP acknowledges for the first time
-    // we record them as a known LP and increment lpCount.
     mapping(address => bool) public isKnownLP;
     uint256 public lpCount;
 
@@ -102,14 +86,22 @@ contract RevenueReport {
     }
 
     // -----------------------------------------------------------------------
-    // Constructor
+    // Constructor (disables implementation initializers)
     // -----------------------------------------------------------------------
 
-    constructor(
+    constructor() {
+        _disableInitializers();
+    }
+
+    // -----------------------------------------------------------------------
+    // Initializer
+    // -----------------------------------------------------------------------
+
+    function initialize(
         uint256 _ideaId,
         address _registry,
         address _fundingPool
-    ) {
+    ) external initializer {
         require(_registry    != address(0), "RevenueReport: zero registry");
         require(_fundingPool != address(0), "RevenueReport: zero fundingPool");
 
@@ -123,11 +115,6 @@ contract RevenueReport {
     // -----------------------------------------------------------------------
 
     /// @notice Submit a new revenue report for a given period.
-    /// @param periodStart  Unix timestamp for period start.
-    /// @param periodEnd    Unix timestamp for period end.
-    /// @param reportHash   IPFS / content hash of the full report document.
-    /// @param tokens       ERC-20 token addresses included in this report.
-    /// @param amounts      Corresponding distribution amounts per token.
     function submitReport(
         uint256          periodStart,
         uint256          periodEnd,
@@ -165,9 +152,6 @@ contract RevenueReport {
     // -----------------------------------------------------------------------
 
     /// @notice Acknowledge a revenue distribution report.
-    ///         When >= 50 % of known LPs have acknowledged, the report is
-    ///         marked as lpAcknowledged.
-    /// @param reportId ID of the report to acknowledge.
     function acknowledgeDistribution(uint256 reportId) external onlyLP {
         require(reportId < reportCount,                       "RevenueReport: invalid reportId");
         require(!hasAcknowledged[reportId][msg.sender],       "RevenueReport: already acknowledged");
@@ -194,8 +178,6 @@ contract RevenueReport {
     }
 
     /// @notice Raise a dispute against a revenue report.
-    /// @param reportId     ID of the report to dispute.
-    /// @param evidenceHash Hash of supporting evidence (e.g. IPFS CID).
     function raiseDispute(uint256 reportId, bytes32 evidenceHash) external onlyLP {
         require(reportId < reportCount,                             "RevenueReport: invalid reportId");
         require(block.timestamp <= reports[reportId].disputeDeadline, "RevenueReport: dispute deadline passed");
@@ -212,10 +194,6 @@ contract RevenueReport {
     // -----------------------------------------------------------------------
 
     /// @notice Resolve a disputed report.
-    ///         If builderGuilty == true, the DAO should separately call
-    ///         BuilderAgreement.slash() to execute the on-chain penalty.
-    /// @param reportId     ID of the disputed report.
-    /// @param builderGuilty Whether the builder is found to be at fault.
     function resolveDispute(uint256 reportId, bool builderGuilty) external onlyDAO {
         require(reportId < reportCount,          "RevenueReport: invalid reportId");
         require(reports[reportId].disputed,      "RevenueReport: report not disputed");
